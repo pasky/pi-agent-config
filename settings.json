@@ -42,6 +42,9 @@
     "extensions/cache-ttl.ts"
   ],
   "fullscreenScrollbar": "hidden",
+  "terminal": {
+    "images": "kitty"
+  },
   "theme": "dark",
   "warnings": {
     "anthropicExtraUsage": false
