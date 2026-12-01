@@ -12,6 +12,11 @@
       "modelId": "claude-opus-5-5",
       "thinkingLevel": "high"
     },
+    "nice": {
+      "provider": "openrouter",
+      "modelId": "google/gemini-4-neon",
+      "thinkingLevel": "high"
+    },
     "deep": {
       "provider": "openai-codex",
       "modelId": "gpt-6.2-astra",
@@ -41,6 +46,11 @@
       "provider": "openrouter",
       "modelId": "z-ai/glm-5.2",
       "thinkingLevel": "low"
+    },
+    "chore": {
+      "provider": "openai-codex",
+      "modelId": "gpt-6.2-sol",
+      "thinkingLevel": "medium"
     }
   }
 }
