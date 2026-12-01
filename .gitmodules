@@ -32,4 +32,4 @@
 	branch = fix-stale-ctx-after-shutdown
 [submodule "mcp/alza-mcp-community"]
 	path = mcp/alza-mcp-community
-	url = https://github.com/lukabudik/alza-mcp-community.git
+	url = https://github.com/pasky/alza-mcp-community.git
