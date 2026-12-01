@@ -2,6 +2,7 @@
 # Run after clone or submodule update
 cd "$(dirname "$0")"
 git config core.hooksPath .githooks
+git submodule sync --recursive -q  # pick up .gitmodules URL changes (e.g. a switch to a fork)
 git submodule update --init --recursive
 git submodule foreach 'git fetch --quiet'
 # Reattach submodules to their configured branch (avoid detached HEAD)
