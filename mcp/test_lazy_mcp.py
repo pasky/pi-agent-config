@@ -19,6 +19,9 @@ PROXY = HERE / "lazy-mcp.py"
 #   FAKE_ROOTS=1        ask the client roots/list before answering tools/list
 #   FAKE_SLOW_EXIT=S    linger S seconds after stdin EOF
 #   FAKE_SLOW_INIT=S    take S seconds to answer initialize
+#   FAKE_SLOW_LIST=S    take S seconds to answer tools/list
+#   FAKE_GATE_DIR=dir   on initialize write init-<pid> and wait while hold-init exists;
+#                       after stdin EOF write eof-<pid> and wait until release-old exists
 #   FAKE_IGNORE_TERM=1  ignore SIGTERM
 #   FAKE_PIDFILE=path   append own pid
 #   FAKE_TOOLS=a,b      tool names
@@ -29,6 +32,11 @@ FAKE_SERVER = textwrap.dedent(r"""
     if os.environ.get("FAKE_PIDFILE"):
         with open(os.environ["FAKE_PIDFILE"], "a") as f:
             f.write(f"{os.getpid()}\n")
+    gate = os.environ.get("FAKE_GATE_DIR")
+    def wait_while(cond, limit=15):
+        t = time.time()
+        while cond() and time.time() - t < limit:
+            time.sleep(0.02)
     tools = [{"name": n, "inputSchema": {"type": "object"}} for n in os.environ.get("FAKE_TOOLS", "echo").split(",")]
     def send(m):
         sys.stdout.write(json.dumps(m) + "\n"); sys.stdout.flush()
@@ -37,9 +45,13 @@ FAKE_SERVER = textwrap.dedent(r"""
         meth, mid = m.get("method"), m.get("id")
         if meth == "initialize":
             time.sleep(float(os.environ.get("FAKE_SLOW_INIT", "0")))
+            if gate:
+                open(os.path.join(gate, f"init-{os.getpid()}"), "w").close()
+                wait_while(lambda: os.path.exists(os.path.join(gate, "hold-init")))
             send({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": m["params"]["protocolVersion"],
                   "capabilities": {"tools": {"listChanged": True}}, "serverInfo": {"name": "fake", "version": "1"}}})
         elif meth == "tools/list":
+            time.sleep(float(os.environ.get("FAKE_SLOW_LIST", "0")))
             if os.environ.get("FAKE_ROOTS"):
                 send({"jsonrpc": "2.0", "id": "srv-roots", "method": "roots/list"})
                 reply = json.loads(sys.stdin.readline())
@@ -51,6 +63,9 @@ FAKE_SERVER = textwrap.dedent(r"""
             send({"jsonrpc": "2.0", "id": mid, "result": {"content": [{"type": "text", "text": f"pid {os.getpid()}"}]}})
         elif meth == "ping":
             send({"jsonrpc": "2.0", "id": mid, "result": {}})
+    if gate:
+        open(os.path.join(gate, f"eof-{os.getpid()}"), "w").close()
+        wait_while(lambda: not os.path.exists(os.path.join(gate, "release-old")))
     time.sleep(float(os.environ.get("FAKE_SLOW_EXIT", "0")))
 """)
 
@@ -85,10 +100,17 @@ class Client:
         self.proc.stdin.write((json.dumps(msg) + "\n").encode())
         self.proc.stdin.flush()
 
-    def request(self, method, params=None, timeout=10, auto_roots=True):
-        self.next_id += 1
-        rid = self.next_id
+    def send_request(self, method, params=None, rid=None):
+        if rid is None:
+            self.next_id += 1
+            rid = self.next_id
         self.send({"jsonrpc": "2.0", "id": rid, "method": method, **({"params": params} if params is not None else {})})
+        return rid
+
+    def request(self, method, params=None, timeout=10, rid=None):
+        return self.wait(self.send_request(method, params, rid), timeout)
+
+    def wait(self, rid, timeout=10, auto_roots=True):
         deadline = time.time() + timeout
         while True:
             m = self.q.get(timeout=max(0.01, deadline - time.time()))
@@ -116,8 +138,27 @@ class Client:
             pass
         self.proc.wait(timeout=20)
 
+    def kill(self):
+        if self.proc.poll() is None:
+            os.killpg(self.proc.pid, signal.SIGKILL)
+        self.proc.wait(timeout=10)
+        for f in (self.proc.stdin, self.proc.stdout, self.proc.stderr):
+            try:
+                f.close()
+            except OSError:
+                pass
+
+
+def wait_for(cond, timeout):
+    t = time.time()
+    while not cond():
+        if time.time() - t > timeout:
+            raise AssertionError("condition not reached")
+        time.sleep(0.02)
+
 
 def alive(pid):
+    """Linux-only (/proc): a zombie counts as dead."""
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -130,6 +171,7 @@ def alive(pid):
         return False
 
 
+@unittest.skipUnless(os.path.isdir("/proc/self"), "needs Linux /proc")
 class LazyMcpTest(unittest.TestCase):
     def setUp(self):
         self.tmpdir = tempfile.TemporaryDirectory()
@@ -138,10 +180,13 @@ class LazyMcpTest(unittest.TestCase):
         self.clients = []
 
     def tearDown(self):
+        gate = self.tmp / "gate"
+        if gate.is_dir():
+            (gate / "release-old").touch()
+            (gate / "hold-init").unlink(missing_ok=True)
         for c in self.clients:
-            if c.proc.poll() is None:
-                os.killpg(c.proc.pid, signal.SIGKILL)
-        for pid in Client.pids(self.clients[0]) if self.clients else []:
+            c.kill()
+        for pid in self.clients[0].pids() if self.clients else []:
             if alive(pid):
                 os.kill(pid, signal.SIGKILL)
         self.tmpdir.cleanup()
@@ -192,21 +237,45 @@ class LazyMcpTest(unittest.TestCase):
         r = c.request("tools/call", {"name": "echo", "arguments": {}}, timeout=4)
         self.assertLess(time.time() - t, 3)
         self.assertIn("result", r)
-        c.request("ping")
-        self.assertFalse([m for m in c.notifications if str(m.get("id", "")).startswith("lazy-mcp-")])
+        c.request("ping")  # wait() raises on any message with an id we did not ask for
+
+    def test_late_internal_reply_is_dropped(self):
+        # The startup tools/list refresh times out (1 s) and its reply arrives later (2 s).
+        self.warm_cache()
+        c = self.client(["--start-timeout", "1"], env={"FAKE_SLOW_LIST": "2"})
+        c.connect()
+        self.assertIn("result", c.request("tools/call", {"name": "echo", "arguments": {}}))
+        time.sleep(1.5)
+        self.assertEqual(c.request("ping")["result"], {})  # wait() raises on a leaked internal reply
+
+    def test_client_ids_that_look_like_ours(self):
+        c = self.client()
+        c.connect()  # cold: the proxy issued its own initialize to the server
+        self.assertEqual(c.request("ping", rid="lazy-mcp-1")["result"], {})
+        self.assertIn("result", c.request("tools/call", {"name": "echo", "arguments": {}}, rid="lazy-mcp-i1"))
 
     def test_idle_restart_while_old_instance_lingers(self):
+        # The idle-stopped instance A exits while its replacement B is still initializing; B and its
+        # call must be unaffected.
         self.warm_cache()
-        # The old instance exits (~2.5-3.5 s) while the replacement is still initializing (2.2-5.2 s).
-        c = self.client(["--idle-timeout", "1"], env={"FAKE_SLOW_EXIT": "1.5", "FAKE_SLOW_INIT": "3"})
+        gate = self.tmp / "gate"
+        gate.mkdir()
+        c = self.client(["--idle-timeout", "1"], env={"FAKE_GATE_DIR": str(gate)})
         c.connect()
         first = c.request("tools/call", {"name": "echo", "arguments": {}})["result"]["content"][0]["text"]
-        time.sleep(2.2)  # idle stop fired (1-2 s); the old instance is still lingering
-        r = c.request("tools/call", {"name": "echo", "arguments": {}})
+        a = c.pids()[0]
+        wait_for(lambda: (gate / f"eof-{a}").exists(), 10)  # idle stop reached A; A lingers
+        (gate / "hold-init").touch()
+        rid = c.send_request("tools/call", {"name": "echo", "arguments": {}})
+        wait_for(lambda: len(c.pids()) == 2 and (gate / f"init-{c.pids()[1]}").exists(), 10)
+        (gate / "release-old").touch()
+        wait_for(lambda: not alive(a), 10)
+        time.sleep(0.3)  # let the proxy process A's EOF
+        (gate / "hold-init").unlink()
+        r = c.wait(rid)
         self.assertIn("result", r, c.stderr)
         self.assertNotEqual(r["result"]["content"][0]["text"], first)
-        r = c.request("tools/call", {"name": "echo", "arguments": {}})
-        self.assertIn("result", r, c.stderr)
+        self.assertIn("result", c.request("tools/call", {"name": "echo", "arguments": {}}))
 
     def test_crash_errors_inflight_then_restarts(self):
         self.warm_cache()

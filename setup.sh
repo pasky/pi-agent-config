@@ -34,6 +34,10 @@ git submodule foreach '
 (cd packages/pi-sub && npm ci)
 # Alza MCP (mcp.json, behind mcp/lazy-mcp.py): no install scripts; build + curl_cffi sidecar venv by hand.
 # Chromium headless-shell is fetched by the server on first browser-backed call.
+if [ "$(git -C mcp/alza-mcp-community rev-parse HEAD)" != "$(git rev-parse HEAD:mcp/alza-mcp-community)" ]; then
+  echo "ERROR: mcp/alza-mcp-community is not at the pinned commit; not building it" >&2
+else
 (cd mcp/alza-mcp-community && npm ci --ignore-scripts && npm run build &&
   { [ -x .venv-cf/bin/python ] || uv venv .venv-cf; } &&
   uv pip install --python .venv-cf/bin/python 'curl_cffi>=0.16,<0.17')
+fi

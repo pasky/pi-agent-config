@@ -41,6 +41,7 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
 from pathlib import Path
 
 LIST_METHODS = {
@@ -57,7 +58,9 @@ DEFAULT_INIT_PARAMS = {
     "capabilities": {},
     "clientInfo": {"name": "lazy-mcp", "version": "1"},
 }
-INTERNAL_PREFIX = "lazy-mcp-"
+# Ids the proxy puts on the wire itself (its own requests to the server, and server->client requests
+# re-labelled so that ids reused across server restarts cannot be confused): unique per process.
+WIRE_PREFIX = f"lazy-mcp-{uuid.uuid4().hex[:12]}-"
 
 
 def log(msg: str) -> None:
@@ -76,17 +79,19 @@ def id_key(msg_id) -> str:
     return dumps(msg_id)
 
 
-def init_key(params: dict) -> str:
-    """What the server's initialize answer (and hence its lists) may depend on."""
-    return hashlib.sha256(dumps([params.get("protocolVersion"), params.get("capabilities")]).encode()).hexdigest()[:16]
+def init_key(params) -> str:
+    """The whole initialize params: anything in them may shape the server's answer and lists."""
+    return hashlib.sha256(dumps(params).encode()).hexdigest()[:16]
 
 
 def list_key(ikey: str, method: str, params) -> str:
-    p = dict(params or {})
-    meta = dict(p.pop("_meta", None) or {})
-    meta.pop("progressToken", None)
-    if meta:
+    p = dict(params) if isinstance(params, dict) else ({} if params is None else {"": params})
+    meta = p.get("_meta")
+    if isinstance(meta, dict) and "progressToken" in meta:
+        meta = {k: v for k, v in meta.items() if k != "progressToken"}
         p["_meta"] = meta
+        if not meta:
+            del p["_meta"]
     return f"{ikey}\n{method} {dumps(p)}"
 
 
@@ -150,11 +155,15 @@ class Child:
 
     def stop(self) -> None:
         self.stopping = True
-        with self.write_lock:
+        # A writer may be stuck on a full pipe (or be the thread a signal handler interrupted):
+        # don't wait for it, go straight to signals.
+        if self.write_lock.acquire(timeout=1):
             try:
                 self.proc.stdin.close()
             except OSError:
                 pass
+            finally:
+                self.write_lock.release()
         for sig in (None, signal.SIGTERM, signal.SIGKILL):
             if sig is not None:
                 try:
@@ -178,8 +187,11 @@ class Proxy:
         self.out_lock = threading.Lock()
         self.child: Child | None = None  # the current instance
         self.children: set[Child] = set()  # every instance not yet reaped (current + retiring)
-        self.server_req_owner: dict[str, Child] = {}
+        self.server_reqs: dict[str, tuple[Child, object]] = {}  # wire id -> (instance, its original id)
+        self.next_wire = 0
         self.shutting_down = False
+        self.shutdown_owner: int | None = None
+        self.shutdown_done = threading.Event()
         self.client_init: dict | None = None
         self.answered: dict | None = None  # initialize result the client got
         self.log_level: dict | None = None
@@ -222,7 +234,7 @@ class Proxy:
         """Send our own request to `child` and wait for its reply (never from the client-reader thread)."""
         with self.lock:
             child.next_internal += 1
-            rid = f"{INTERNAL_PREFIX}{child.next_internal}"
+            rid = f"{WIRE_PREFIX}i{child.next_internal}"
             k = id_key(rid)
             ev, box = threading.Event(), {}
             child.internal[k] = (ev, box)
@@ -273,10 +285,15 @@ class Proxy:
                         child.ready = True
                         return
                 for item in pending:
-                    if item[0] == "init-reply":
-                        self.respond(item[1], self.answered)
-                    else:
-                        self.send_to(child, *item)
+                    try:
+                        if item[0] == "init-reply":
+                            self.respond(item[1], self.answered)
+                        else:
+                            self.send_to(child, *item)
+                    except Exception as e:  # noqa: BLE001 — one bad message must not strand the queue
+                        log(f"cannot forward queued message: {e}")
+                        if isinstance(item[0], dict) and "id" in item[0] and "method" in item[0]:
+                            self.respond_error(item[0]["id"], f"lazy-mcp: {e}")
         with self.lock:
             pending, child.pending = child.pending, []
             if self.child is child:
@@ -339,10 +356,15 @@ class Proxy:
                         if child.pristine:
                             self.cache.lists[entry[1]] = msg["result"]
                             self.cache.save()
+                    elif entry[1] and self.cache.lists.pop(entry[1], None) is not None:
+                        self.cache.save()  # the server now rejects what we had cached
                 elif isinstance(msg, dict) and "id" in msg:  # a request from the server to the client
-                    k = id_key(msg["id"])
-                    child.server_reqs.add(k)
-                    self.server_req_owner[k] = child
+                    # Re-label it: ids may repeat across server instances on our one client connection.
+                    self.next_wire += 1
+                    wid = f"{WIRE_PREFIX}s{self.next_wire}"
+                    child.server_reqs.add(wid)
+                    self.server_reqs[wid] = (child, msg["id"])
+                    line = json.dumps({**msg, "id": wid}, separators=(",", ":")).encode()
             self.to_client(line)
         code = child.proc.wait()
         with self.lock:
@@ -353,9 +375,8 @@ class Proxy:
             child.inflight.clear()
             for ev, _ in child.internal.values():
                 ev.set()
-            for k in child.server_reqs:
-                if self.server_req_owner.get(k) is child:
-                    del self.server_req_owner[k]
+            for wid in child.server_reqs:
+                self.server_reqs.pop(wid, None)
             child.server_reqs.clear()
         if not child.stopping:
             log(f"server exited with code {code}")
@@ -388,14 +409,19 @@ class Proxy:
                 lk = list_key(self.ikey, msg["method"], msg.get("params")) if msg["method"] in LIST_METHODS else None
                 child.inflight[id_key(msg["id"])] = (msg["id"], lk)
         if not child.send(raw) and is_request:
-            with self.lock:
-                child.inflight.pop(id_key(msg["id"]), None)
-            self.respond_error(msg["id"], "lazy-mcp: MCP server is not running; retry to restart it")
+            with self.lock:  # the reader's EOF sweep may have answered it already
+                removed = child.inflight.pop(id_key(msg["id"]), None)
+            if removed:
+                self.respond_error(msg["id"], "lazy-mcp: MCP server is not running; retry to restart it")
 
     def dispatch(self, msg, raw: bytes | None, init_reply_id=None) -> None:
         """Send to the current child, starting one (and queueing until it is ready) if needed."""
         with self.lock:
             child = self.child
+            if self.shutting_down:
+                if init_reply_id is not None or (isinstance(msg, dict) and "id" in msg and "method" in msg):
+                    self.respond_error(init_reply_id if init_reply_id is not None else msg["id"], "lazy-mcp: shutting down")
+                return
             if child is None:
                 try:
                     child = self.start_child()
@@ -427,13 +453,15 @@ class Proxy:
             return
         method = msg.get("method")
         if method is None:  # the client's reply to a server->client request: route to the asking instance
-            k = id_key(msg.get("id"))
+            wid = msg.get("id")
             with self.lock:
-                owner = self.server_req_owner.pop(k, None)
-                if owner:
-                    owner.server_reqs.discard(k)
-            if owner:
-                owner.send(raw)
+                entry = self.server_reqs.pop(wid, None) if isinstance(wid, str) else None
+                if entry:
+                    entry[0].server_reqs.discard(wid)
+            if entry:
+                entry[0].send({**msg, "id": entry[1]})
+            else:
+                log(f"dropping reply to unknown server request {wid!r}")
             return
         if "id" not in msg:  # notification
             if method != "notifications/initialized" and child is not None:
@@ -474,16 +502,27 @@ class Proxy:
                 self.handle(line)
         self.shutdown()
 
-    def shutdown(self, code: int = 0, *_) -> None:
-        """Single owner: the first caller stops and reaps every instance, then exits."""
+    def shutdown(self, code: int = 0) -> None:
+        """Single owner: the first caller stops and reaps every instance, then exits.
+
+        A later caller on another thread waits for the owner; a re-entrant call on the owner's own
+        thread (a signal handler interrupting it) returns so the owner can finish."""
+        me = threading.get_ident()
         with self.lock:
-            if self.shutting_down:
-                return
-            self.shutting_down = True
-            children = list(self.children)
-            self.child = None
+            owner = self.shutdown_owner
+            if owner is None:
+                self.shutting_down = True  # dispatch() refuses to start new instances from now on
+                self.shutdown_owner = me
+                children = list(self.children)
+                self.child = None
+        if owner is not None:
+            if owner != me:
+                self.shutdown_done.wait(40)
+                os._exit(code)
+            return
         for c in children:
             c.stop()
+        self.shutdown_done.set()
         os._exit(code)
 
 
