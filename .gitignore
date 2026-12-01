@@ -9,3 +9,4 @@ skills-all/
 pi-debug.log
 *-agent-worktree-*/
 packages/*~
+mcp-auth.json
