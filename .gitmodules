@@ -30,3 +30,7 @@
 	path = packages/pi-sub
 	url = git@github.com:pasky/pi-sub.git
 	branch = fix-stale-ctx-after-shutdown
+[submodule "mcp/alza-mcp-community"]
+	path = mcp/alza-mcp-community
+	url = https://github.com/lukabudik/alza-mcp-community.git
+	branch = main

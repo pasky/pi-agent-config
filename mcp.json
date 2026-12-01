@@ -1,0 +1,18 @@
+{
+  "mcpServers": {
+    "alza": {
+      "command": "~/.pi/agent/mcp/lazy-mcp.py",
+      "args": [
+        "--idle-timeout", "900",
+        "--key-env", "ALZA_TOOLS_ALLOW",
+        "--", "node", "~/.pi/agent/mcp/alza-mcp-community/dist/index.js"
+      ],
+      "env": {
+        "ALZA_TOKEN_FILE": "none",
+        "ALZA_WEB_SESSION_FILE": "none",
+        "ALZA_TOOLS_ALLOW": "search_products,get_product,compare_products,get_product_reviews,recommend_alternatives,find_pickup_points,list_category_filters,list_categories,get_deals,autocomplete"
+      },
+      "description": "Alza.cz (Czech e-shop) catalog, read-only and signed out: search products, product details/specs/prices, compare, reviews, deals, categories, pickup points."
+    }
+  }
+}

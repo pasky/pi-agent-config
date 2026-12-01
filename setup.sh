@@ -30,3 +30,7 @@ git submodule foreach '
 (cd packages/pi-amplike && npm install)
 (cd packages/chrome-cdp-skill && npm install)
 (cd packages/pi-sub && npm ci)
+# Alza MCP (mcp.json, behind mcp/lazy-mcp.py): no install scripts; build + curl_cffi sidecar venv by hand.
+# Chromium headless-shell is fetched by the server on first browser-backed call.
+(cd mcp/alza-mcp-community && npm ci --ignore-scripts && npm run build &&
+  { [ -x .venv-cf/bin/python ] || { uv venv .venv-cf && uv pip install --python .venv-cf/bin/python 'curl_cffi>=0.16,<0.17'; }; })
