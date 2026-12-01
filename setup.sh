@@ -6,7 +6,9 @@ git submodule update --init --recursive
 git submodule foreach 'git fetch --quiet'
 # Reattach submodules to their configured branch (avoid detached HEAD)
 # Only reattaches if the branch tip matches the checked-out commit
+# (Third-party code under mcp/ stays on the reviewed, pinned commit.)
 git submodule foreach '
+  case $sm_path in mcp/*) exit 0;; esac
   branch=$(git config -f $toplevel/.gitmodules submodule.$name.branch || echo main)
   pinned=$(git rev-parse HEAD)
   local_ref=$(git rev-parse --verify -q "refs/heads/$branch" || echo none)
@@ -33,4 +35,5 @@ git submodule foreach '
 # Alza MCP (mcp.json, behind mcp/lazy-mcp.py): no install scripts; build + curl_cffi sidecar venv by hand.
 # Chromium headless-shell is fetched by the server on first browser-backed call.
 (cd mcp/alza-mcp-community && npm ci --ignore-scripts && npm run build &&
-  { [ -x .venv-cf/bin/python ] || { uv venv .venv-cf && uv pip install --python .venv-cf/bin/python 'curl_cffi>=0.16,<0.17'; }; })
+  { [ -x .venv-cf/bin/python ] || uv venv .venv-cf; } &&
+  uv pip install --python .venv-cf/bin/python 'curl_cffi>=0.16,<0.17')

@@ -33,4 +33,3 @@
 [submodule "mcp/alza-mcp-community"]
 	path = mcp/alza-mcp-community
 	url = https://github.com/lukabudik/alza-mcp-community.git
-	branch = main
