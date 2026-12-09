@@ -1,5 +1,5 @@
 {
-  "lastChangelogVersion": "1.5.0",
+  "lastChangelogVersion": "1.9.0",
   "defaultProjectTrust": "always",
   "defaultProvider": "anthropic",
   "defaultModel": "claude-opus-5-5",
@@ -43,7 +43,6 @@
   ],
   "fullscreenScrollbar": "hidden",
   "theme": "dark",
-  "showCacheMissNotices": true,
   "warnings": {
     "anthropicExtraUsage": false
   },
@@ -53,5 +52,11 @@
     "{\"source\":\"npm:pi-autoresearch\",\"scope\":\"user\"}": "1.9.0",
     "{\"source\":\"packages/pi-sub/packages/sub-core\",\"scope\":\"user\"}": "1.5.0"
   },
-  "deviceId": "8a2f356f-716b-43ce-abce-ba9f3b2a60b0"
+  "deviceId": "8a2f356f-716b-43ce-abce-ba9f3b2a60b0",
+  "notices": {
+    "cacheMisses": true,
+    "cacheWarming": true,
+    "compactionCosts": true,
+    "reasoningDrops": true
+  }
 }
