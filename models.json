@@ -43,11 +43,12 @@
         }
       ],
       "modelOverrides": {
-        "gpt-6-astra": { "contextWindow": 1050000 }
+        "gpt-6-astra": { "contextWindow": 1050000 },
+        "gpt-6.3-astra": { "contextWindow": 1050000 }
       }
     },
     // Must mirror "openai": settings.json compaction reserves 550k for
-    // openai-codex/gpt-6.2-astra (formerly gpt-6-astra), which against the
+    // openai-codex/gpt-6.3-astra (formerly gpt-6.2-astra, gpt-6-astra), which against the
     // catalog's 272k window makes the threshold negative -> compaction after
     // every turn; keep the 1.05M window on any model given that reserve. Codex accepts the 1.05M
     // window as a client-side opt-in (input ceiling 922k).
@@ -86,7 +87,8 @@
         }
       ],
       "modelOverrides": {
-        "gpt-6-astra": { "contextWindow": 1050000 }
+        "gpt-6-astra": { "contextWindow": 1050000 },
+        "gpt-6.3-astra": { "contextWindow": 1050000 }
       }
     },
     "openrouter": {
