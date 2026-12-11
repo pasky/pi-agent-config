@@ -19,7 +19,7 @@
     },
     "deep": {
       "provider": "openai-codex",
-      "modelId": "gpt-6.2-astra",
+      "modelId": "gpt-6.3-astra",
       "thinkingLevel": "high"
     },
     "oracle": {
